@@ -13,6 +13,8 @@ import statistics
 import espeakng
 import subprocess # espeakng settings
 import os
+import serial
+import time
 
 # Version checks for the libraries used in this project :3
 warnings.filterwarnings("ignore", category=UserWarning)
@@ -80,25 +82,36 @@ def save_sample(normalized_row, label):
   
 
 # setting up TTS
+PORT = 'COM4'
+BAUD = 115200
 model = joblib.load("gesture_knn_model.pkl")  # Load the trained model
 cap = ov.VideoCapture(0)
-tts_process = None
 last_spoken = None  # Initialize last_spoken variable
 speech_queue = queue.Queue()  # Queue for speech synthesis
-  # Event to signal stopping the TTS thread
-def _tts_worker():
-    global tts_process
-    tts_process = subprocess.Popen(
-        ["espeak-ng", "-s", "175"],
-        stdin=subprocess.PIPE,
-        text=True
-    )
-    while True:
-        text = speech_queue.get()
-        tts_process.stdin.write(text + "\n")
-        tts_process.stdin.flush()
+stop_event = threading.Event()
 
-threading.Thread(target=_tts_worker, daemon=True).start()
+  # Event to signal stopping the TTS thread
+
+try:
+    esp_serial = serial.Serial(PORT, BAUD, timeout=1)
+    time.sleep(2)
+except serial.SerialException as e:
+    esp_serial= None
+    print(f"Issue {PORT} {e}")
+
+def _tts_worker_esp():
+    while not stop_event.is_set():
+        try:
+            text = speech_queue.get(timeout=0.3)
+        except queue.Empty:
+            continue
+
+        if esp_serial and esp_serial.is_open:
+            esp_serial.write((str(text).strip() + "\n").encode("utf-8"))    
+            esp_serial.flush()  # Ensure the data is sent immediately
+            time.sleep(0.8)
+        speech_queue.task_done()  # Mark the task as done
+
 def speak(text):
     while not speech_queue.empty():
          try:
@@ -106,7 +119,8 @@ def speak(text):
          except queue.Empty:
              break
     speech_queue.put(text)
-stop_event = threading.Event()
+threading.Thread(target=_tts_worker_esp, daemon=True).start()
+
 
 # Buffer to store last 30 frames refer to function 
 from collections import deque
@@ -173,6 +187,8 @@ while True:
                 ov.putText(resized_frame, label, (x+5, y), labelfont, 1, (0, 255, 0), 2)
             y_offset = 30 + (hand_index * 30)
             ov.putText(resized_frame, f"{handedness}: {prediction}", (10, y_offset), labelfont, 1, (255, 255, 255), 2)
+    else:
+        last_spoken = None
                 
     ov.imshow("Feed", resized_frame)
     key = ov.waitKey(1) & 0xFF
@@ -183,11 +199,15 @@ while True:
         save_sample(normalized, gesture_labels[chr(key)])
         print(f"Saved sample for: {gesture_labels[chr(key)]}")
 
-    stop_event.set()  # Signal the TTS thread to stop
-    while not speech_queue.empty():
+stop_event.set()  # Signal the TTS thread to stop
+while not speech_queue.empty():
+    try:
         speech_queue.get_nowait()
+    except queue.Empty:
+        break
+if esp_serial and esp_serial.is_open:
+    esp_serial.close
 
 cap.release()
 ov.destroyAllWindows()
-if tts_process is not None:
-    tts_process.terminate()
+
