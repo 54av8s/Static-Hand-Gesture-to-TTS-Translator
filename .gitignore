@@ -2,3 +2,21 @@
 lstm-research/.venv-lstm/
 __pycache__/
 *.pyc
+
+data/*
+
+!data/*.keras
+!data/*.pkl
+!data/*.joblib
+
+
+*.npy
+*.mp4
+*.MP4
+*.mov
+*.MOV
+*.avi
+
+# Other artifacts
+.DS_Store
+Thumbs.db
